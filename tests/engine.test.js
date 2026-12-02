@@ -23,12 +23,13 @@ const peak = (wave) => wave.reduce((top, v) => Math.max(top, Math.abs(v)), 0);
 const allFinite = (wave) => wave.every(Number.isFinite);
 
 /* every click mode and drive type, at both ends of the knobs, through the output filter: no bad value, no overload */
-for (const mode of [0, 1, 2]) for (const type of [0, 1, 2]) for (const end of [0, 127]) {
+for (const choice of ['full', 'fm1']) for (const mode of [0, 1, 2]) for (const type of [0, 1, 2]) for (const end of [0, 127]) {
   const out = new Float32Array(48000), kick = makeKickEngine(48000);
+  kick.message({ textureRate: choice });
   kick.message({ set: { mode1: mode, type1: type, attack1: end, cattack1: end, cattack2: 127 - end, noise2: end, ccurve2: end, rattack1: end, drive1: end, rphase1: end, sweep1: end, sweep2: 127 - end, depth2: end, curve2: end, bmod: end ? 120 : 50, bpts: end ? 3 : 0, bend1: end, bend2: 127 - end, snap2: end, tune2: end, cmod: end ? 120 : 50, cpts: end ? 3 : 0, pitch1: end ? 60 : 0, pitch2: end ? 0 : 60, delay1: end, dfbk1: end, llevel1: end, ldark1: end, lper1: end ? 13 : 0, lphase1: end, tex1: 127, tattack1: end, tdecay1: end, tcurve1: end, topen1: end, tnoise1: end, trev1: end, tsize1: end, tlow1: end, thigh1: end, bpm: 200 }, run: true });
   kick.process(out);
-  assert.ok(allFinite(out), `mode ${mode}, type ${type}, knobs at ${end}: a value is not a number`);
-  assert.ok(peak(out) <= 1, `mode ${mode}, type ${type}, knobs at ${end}: the output is above full level`);
+  assert.ok(allFinite(out), `${choice}, mode ${mode}, type ${type}, knobs at ${end}: a value is not a number`);
+  assert.ok(peak(out) <= 1, `${choice}, mode ${mode}, type ${type}, knobs at ${end}: the output is above full level`);
 }
 
 /* the three levels do not move each other */
@@ -299,6 +300,117 @@ for (const [rlen, bpm, bars] of [[1, 120, 1 / 8], [2, 120, 1 / 4], [3, 120, 1 / 
     [{ name: 'Grit', draft: 61, values: { bpm: 90, level1: 5 } }, { name: 'B'.repeat(36), draft: 0, values: {} }], 'a file with a list of presets does not give each one');
   for (const bad of ['nope', '5', 'null', '{}', '{"values":[1]}', '{"presets":[]}', '{"presets":[{"name":"a"}]}', '{"presets":[5]}'])
     assert.strictEqual(share.read(bad), null, 'a file that is not a preset is taken: ' + bad);
+}
+
+/* TEXTURE RATE: FULL is the page's texture at the core's rate; FM-1 runs it as the FM-1 does, at an eighth of the FM-1's rate (44118 Hz) */
+{
+  /* a script of hits (the sequencer and one hit by hand) with a bright texture, its reverb, both cuts and the rumble: out, texture and all of each sample */
+  const BRIGHT = { tex1: 100, tnoise1: 100, topen1: 120, trev1: 90, tsize1: 80, tlow1: 60, thigh1: 64, rumble1: 64, bpm: 140, pat: 0x5555 };
+  const script = (rate, choice) => {
+    const core = makeCore(rate), count = Math.floor(rate * 1.5), samples = new Float64Array(count * 3);
+    if (choice) core.message({ textureRate: choice });
+    core.message({ set: BRIGHT, run: true });
+    for (let i = 0; i < count; i++) {
+      if (i === Math.floor(rate * 0.3)) core.message({ hit: 1 });
+      core.tick(); samples[i * 3] = core.out; samples[i * 3 + 1] = core.texture; samples[i * 3 + 2] = core.all;
+    }
+    return samples;
+  };
+  const fnv = (samples) => { let h = 0x811c9dc5; for (const byte of new Uint8Array(samples.buffer)) h = Math.imul(h ^ byte, 0x01000193) >>> 0; return h.toString(16); };
+  /* FULL is the page as it was before TEXTURE RATE (Draft 66), to the sample: hashes taken from that page */
+  for (const [rate, hash] of [[96000, '3080d4e9'], [88200, '39d45068']]) {
+    const samples = script(rate);
+    assert.ok(peak(samples) > 0.3 && peak(samples.filter((_, i) => i % 3 === 1)) > 0.05, `the script at ${rate} is silent`);
+    assert.strictEqual(fnv(samples), hash, `FULL at ${rate}: the kick is not the one of Draft 66`);
+    assert.strictEqual(fnv(script(rate, 'full')), hash, `FULL chosen at ${rate}: the kick is not the one of Draft 66`);
+  }
+  assert.notStrictEqual(fnv(script(96000, 'fm1')), '3080d4e9', 'FM-1: the kick is FULL\'s');
+
+  /* one hit from silence at a TEXTURE RATE */
+  const shot = (values, seconds, choice) => {
+    const core = makeCore(RATE), count = Math.floor(RATE * seconds), made = { body: new Float32Array(count), click: new Float32Array(count), rumble: new Float32Array(count), texture: new Float32Array(count) };
+    core.message({ textureRate: choice }); core.message({ set: values }); core.message({ hit: 1 });
+    for (let i = 0; i < count; i++) { core.tick(); for (const name in made) made[name][i] = core[name]; }
+    return made;
+  };
+  /* the share of a wave's energy above `hz`: a Hann window, then a radix-2 FFT of its first 2^15 samples */
+  const above = (wave, hz) => {
+    const n = 32768, re = new Float64Array(n), im = new Float64Array(n);
+    for (let i = 0; i < n; i++) re[i] = (wave[i] || 0) * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / n));
+    for (let i = 1, j = 0; i < n; i++) { let bit = n >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit; if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; } }
+    for (let len = 2; len <= n; len <<= 1) {
+      const step = -2 * Math.PI / len;
+      for (let i = 0; i < n; i += len) for (let k = 0; k < len / 2; k++) {
+        const c = Math.cos(step * k), s = Math.sin(step * k), a = i + k, b = a + len / 2, tr = re[b] * c - im[b] * s, ti = re[b] * s + im[b] * c;
+        re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+      }
+    }
+    let high = 0, all = 0;
+    for (let k = 1; k < n / 2; k++) { const e = re[k] * re[k] + im[k] * im[k]; all += e; if (k * RATE / n >= hz) high += e; }
+    return high / all;
+  };
+  const rms = (wave) => Math.sqrt(wave.reduce((sum, v) => sum + v * v, 0) / wave.length);
+  const end = (wave) => { const top = peak(wave); let last = 0; wave.forEach((v, i) => { if (Math.abs(v) > top / 100) last = i; }); return last / RATE; };      /* where it is last above -40 dB */
+
+  /* a bright texture (all noise, OPEN at its top, the gate held open, a short body): its highs are gone above the low rate's top, about 2.75 kHz */
+  const bright = { tnoise1: 127, topen1: 127, trev1: 60, tdecay1: 90, tcurve1: 127, decay1: 0, rumble1: 0 }, full = shot(bright, 0.4, 'full'), fm1 = shot(bright, 0.4, 'fm1');
+  const share = (wave) => ({ at6: above(wave.texture, 6000), at3: above(wave.texture, 3000) }), shares = { full: share(full), fm1: share(fm1) };
+  assert.ok(shares.full.at6 > 0.1, 'the bright texture has no highs at FULL');
+  assert.ok(shares.fm1.at3 < 0.1 * shares.full.at3, 'FM-1: the texture keeps its highs above 3 kHz');      /* measured: 70 % at FULL, 3.3 % at FM-1 */
+  assert.ok(shares.fm1.at6 < 0.01 * shares.full.at6, 'FM-1: the texture keeps its highs above 6 kHz');      /* measured: 44 % at FULL, 0.26 % at FM-1 */
+  /* the low rate changes no other part, to the sample */
+  for (const part of ['body', 'click', 'rumble']) assert.deepStrictEqual(fm1[part], full[part], `FM-1: the ${part} is not FULL's`);
+  {
+    const withRumble = { rumble1: 64 }, fullR = shot(withRumble, 0.4, 'full'), fm1R = shot(withRumble, 0.4, 'fm1');
+    for (const part of ['body', 'click', 'rumble']) assert.deepStrictEqual(fm1R[part], fullR[part], `FM-1: the ${part} is not FULL's with the rumble on`);
+  }
+  /* a texture under 2 kHz (the body, no noise, its reverb, LOW CUT and HIGH CUT): as loud and as long at each rate. A filter tuned for the wrong rate shows here */
+  const low = { tnoise1: 0, topen1: 60, trev1: 90, tsize1: 70, tlow1: 40, thigh1: 64, tdecay1: 60, rumble1: 0 };
+  {
+    const a = shot(low, 1.5, 'full').texture, b = shot(low, 1.5, 'fm1').texture, dB = 20 * Math.log10(rms(b) / rms(a));
+    assert.ok(Math.abs(dB) < 1.5, `FM-1: the texture is ${dB.toFixed(2)} dB from FULL's`);      /* measured: -0.78 dB */
+    assert.ok(Math.abs(end(b) / end(a) - 1) < 0.05, `FM-1: the texture ends at ${end(b)} s, FULL's at ${end(a)} s`);      /* measured: 0.360 s against 0.363 s */
+  }
+  /* the texture's reverb falls as fast at each rate (noise under 2.1 kHz, the gate shut in 20 ms, REVERB and SIZE at their top): the tail against the first 0.1 s. Its damping tuned for the wrong rate shows here */
+  {
+    const room = { tnoise1: 127, topen1: 80, trev1: 127, tsize1: 127, tdecay1: 20, decay1: 0, rumble1: 0 };
+    const fall = (wave) => rms(wave.subarray(0.3 * RATE, 1.2 * RATE)) / rms(wave.subarray(0, 0.1 * RATE)), atFull = fall(shot(room, 1.2, 'full').texture);
+    const dB = 20 * Math.log10(fall(shot(room, 1.2, 'fm1').texture) / atFull);
+    assert.ok(Math.abs(dB) < 0.5, `FM-1: the texture's tail is ${dB.toFixed(2)} dB from FULL's`);      /* measured: -0.01 dB */
+  }
+  /* the choice is the page's, not the kick's: a preset set after it does not change it */
+  {
+    const core = makeCore(RATE), count = Math.floor(RATE * 0.3), wave = new Float32Array(count);
+    core.message({ textureRate: 'fm1' }); core.message({ set: { ...bright, textureRate: 0 } }); core.message({ hit: 1 });
+    for (let i = 0; i < count; i++) { core.tick(); wave[i] = core.texture; }
+    assert.deepStrictEqual(wave, shot(bright, 0.3, 'fm1').texture, 'a preset changed the TEXTURE RATE');
+  }
+  /* a value the core does not know is FULL */
+  assert.deepStrictEqual(shot(bright, 0.4, 'fm1-half').texture, full.texture, 'an unknown TEXTURE RATE is not FULL');
+  /* back to FULL: the texture is FULL's again */
+  {
+    const core = makeCore(RATE), count = Math.floor(RATE * 0.3), wave = new Float32Array(count);
+    core.message({ textureRate: 'fm1' }); core.message({ set: bright }); core.message({ textureRate: 'full' }); core.message({ hit: 1 });
+    for (let i = 0; i < count; i++) { core.tick(); wave[i] = core.texture; }
+    assert.deepStrictEqual(wave, full.texture.subarray(0, count), 'back to FULL, the texture is not FULL\'s');
+  }
+  /* every texture knob at its ends, at each rate: no bad value, and the tail dies (no echo, loop or filter that grows) */
+  {
+    const KNOBS = ['tex', 'tattack', 'tdecay', 'tcurve', 'topen', 'tnoise', 'trev', 'tsize', 'tlow', 'thigh'];
+    const ends = [KNOBS.map(() => 0), KNOBS.map(() => 127), KNOBS.map((_, n) => (n % 2 ? 127 : 0)), KNOBS.map((_, n) => (n % 2 ? 0 : 127))];
+    for (const choice of ['full', 'fm1']) for (const at of ends) {
+      const values = Object.fromEntries(KNOBS.map((knob, n) => [knob + 1, at[n]])), wave = shot({ ...values, tex1: 127, decay1: 127 }, 5, choice).texture;
+      const early = rms(wave.subarray(0, RATE)), late = rms(wave.subarray(4.5 * RATE));
+      assert.ok(allFinite(wave), `${choice}, texture knobs at ${at.join(' ')}: a value is not a number`);
+      assert.ok(late < 0.01 * early + 1e-9, `${choice}, texture knobs at ${at.join(' ')}: the texture does not die (${early}, ${late})`);
+    }
+  }
+  /* a change of the choice while the kick plays: no bad value */
+  {
+    const core = makeCore(RATE);
+    core.message({ set: bright, run: true });
+    for (let i = 0; i < RATE; i++) { if (i % 9001 === 0) core.message({ textureRate: ['fm1', 'full'][(i / 9001) % 2] }); core.tick(); assert.ok(Number.isFinite(core.out), 'a change of TEXTURE RATE gives a bad value'); }
+  }
 }
 
 console.log('engine: all tests pass');

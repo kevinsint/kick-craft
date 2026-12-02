@@ -103,8 +103,9 @@ section { display: grid; gap: var(--s2); }
 .knob .where { color: var(--dev-muted); margin-left: auto; }
 .knob input[type="range"] { width: 100%; min-height: 44px; accent-color: var(--lit); }
 /* a MOD LEVEL: a wide slider, its markers above it, and the marker's knobs in a box below */
-.morph { display: grid; gap: var(--s1); font-family: var(--mono); }
-.morph .name, .morph output { color: var(--lit); font-weight: 600; }
+.morph, .rate { display: grid; gap: var(--s1); font-family: var(--mono); }
+.morph .name, .morph output, .rate .name { color: var(--lit); font-weight: 600; }
+.rate .btn[aria-pressed="true"]::before { content: "\25CF\00A0"; content: "\25CF\00A0" / ""; }      /* TEXTURE RATE: the choice has a dot, not only a colour */
 .track { position: relative; padding: 56px 22px 0; }
 .marks { position: absolute; inset: 0 0 auto 0; height: 56px; }
 .marks.open { cursor: copy; }
@@ -137,7 +138,7 @@ section { display: grid; gap: var(--s2); }
   <section class="instrument" aria-labelledby="h-title">
     <div class="top">
       <h1 id="h-title">Kick Craft</h1>
-      <p class="version">Draft 66</p>
+      <p class="version">Draft 67</p>
     </div>
     <div class="device">
       <div class="row">
@@ -266,6 +267,14 @@ section { display: grid; gap: var(--s2); }
       </div>
       <div role="group" id="panel-texture" aria-label="TEXTURE" hidden>
         <div class="stack">
+          <div class="rate" role="group" aria-labelledby="trate-name" aria-describedby="trate-help">
+            <span class="name" id="trate-name">TEXTURE RATE</span>
+            <div class="row">
+              <button class="btn" id="trate-full" type="button" aria-pressed="true">FULL</button>
+              <button class="btn" id="trate-fm1" type="button" aria-pressed="false">FM-1</button>
+            </div>
+            <p class="hint" id="trate-help">FM-1 plays the texture as the FM-1 does, at 1/8 of its sample rate. This choice is not saved with the kick.</p>
+          </div>
           <div class="morph">
             <div class="drawer">
               <p class="hint" id="t-where"></p>
@@ -416,10 +425,21 @@ function makeCore(rate) {
   var echo = new Float32Array(Math.ceil(rate * 3) + 2), echoAt = 0;      /* the rumble's DELAY: up to half a bar at 40 BPM, 3 s */
   var ctl = 0, lfoPhase = 0, lfoGain = 1, lfoGainTo = 1, darkNow = 0, darkTo = -1;      /* the rumble's LFO, worked out each 32 samples */
   /* the texture: the body's second output, through a low-pass gate, then a reverb of four echoes and two short all-pass loops */
-  var TEX_ECHO = [0.0253, 0.0269, 0.0290, 0.0307], TEX_PASS = [0.005, 0.0017];
-  var texLines = TEX_ECHO.map(function (s) { return new Float32Array(Math.floor(s * rate)); }), texAt = [0, 0, 0, 0], texDamp = [0, 0, 0, 0], texBack = [0, 0, 0, 0];
-  var passLines = TEX_PASS.map(function (s) { return new Float32Array(Math.floor(s * rate)); }), passAt = [0, 0];
+  var TEX_ECHO = [0.0253, 0.0269, 0.0290, 0.0307], TEX_PASS = [0.005, 0.0017], texAt = [0, 0, 0, 0], texDamp = [0, 0, 0, 0], texBack = [0, 0, 0, 0], passAt = [0, 0];
   var texGate = 0, tex1 = 0, tex2 = 0, cutLow1 = 0, cutLow2 = 0, cutHigh1 = 0, cutHigh2 = 0;      /* ... and the two filters at its end */
+  /* TEXTURE RATE, a way to listen and not a part of the kick: FULL runs the texture at the core's rate. FM-1 runs it as the FM-1 does, one step in `texEvery` frames:
+     the step takes the mean of the frames since the step before, and its output goes in a straight line to the next step. FM-1 is an eighth of the FM-1's rate (44118 Hz),
+     the nearest whole `texEvery`: at 44.1 kHz (the core at 88 200) 16, 5 512 Hz; at 48 kHz (96 000) 17, 5 647 Hz */
+  var TEX_FM1_EVERY = 8, texEvery = 1, texRate = rate, texSmooth = 0, texDampKeep = 0, texLines = null, passLines = null;
+  var texFrames = 0, texSum = 0, grainSum = 0, texOut = 0, texMove = 0;
+  function textureRate(choice) {      /* the texture's lines and its constants at its rate, and the texture from silence */
+    texEvery = choice === 'fm1' ? Math.max(1, Math.round(rate / (24e6 / 544 / TEX_FM1_EVERY))) : 1; texRate = rate / texEvery;
+    texSmooth = 1 - Math.exp(-1 / (0.0015 * texRate)); texDampKeep = Math.pow(0.35, 48000 / texRate);
+    texLines = TEX_ECHO.map(function (s) { return new Float32Array(Math.floor(s * texRate)); }); passLines = TEX_PASS.map(function (s) { return new Float32Array(Math.floor(s * texRate)); });
+    texAt = [0, 0, 0, 0]; texDamp = [0, 0, 0, 0]; passAt = [0, 0];
+    texGate = tex1 = tex2 = cutLow1 = cutLow2 = cutHigh1 = cutHigh2 = 0; texFrames = texSum = grainSum = texOut = texMove = 0;
+  }
+  textureRate('full');
   var hpY = new Float64Array(9), hpX = new Float64Array(9);              /* three chains (body, click, click alone) of three low cuts */
   var cur = null, old = null, fadeStep = 1 / (0.002 * rate), smooth = 1 - Math.exp(-1 / (0.0015 * rate));
   var noiseEvery = Math.max(1, Math.round(rate / 48000)), dampKeep = Math.pow(0.35, 48000 / rate);
@@ -447,9 +467,9 @@ function makeCore(rate) {
     d.texLevel = tex('tex') / 127; d.texAttack = T.textureAttack(tex('tattack')); d.texDecay = T.textureDecay(tex('tdecay')); d.texBend = 5 - tex('tcurve') / 127 * 15; d.texOpen = T.textureOpen(tex('topen')) / 30;
     d.texNoise = tex('tnoise') / 127 * 3; d.texReverb = tex('trev') / 127;
     d.cutLow = tex('tlow') > 0; d.cutHigh = tex('thigh') < 127;
-    d.cutLowKeep = Math.exp(-TWO_PI * T.textureLow(tex('tlow')) / rate); d.cutHighKeep = Math.exp(-TWO_PI * T.textureHigh(tex('thigh')) / rate);
+    d.cutLowKeep = Math.exp(-TWO_PI * T.textureLow(tex('tlow')) / texRate); d.cutHighKeep = Math.exp(-TWO_PI * T.textureHigh(tex('thigh')) / texRate);
     for (k = 0; k < 4; k++) texBack[k] = Math.pow(0.001, TEX_ECHO[k] / T.textureSize(tex('tsize')));
-    if (!d.texLevel) { for (k = 0; k < 4; k++) { texLines[k].fill(0); texDamp[k] = 0; } passLines[0].fill(0); passLines[1].fill(0); texGate = tex1 = tex2 = cutLow1 = cutLow2 = cutHigh1 = cutHigh2 = 0; }
+    if (!d.texLevel) { for (k = 0; k < 4; k++) { texLines[k].fill(0); texDamp[k] = 0; } passLines[0].fill(0); passLines[1].fill(0); texGate = tex1 = tex2 = cutLow1 = cutLow2 = cutHigh1 = cutHigh2 = 0; texFrames = texSum = grainSum = texOut = texMove = 0; }
     /* a voice lives as long as its longest part: the texture's noise goes on until its gate is closed */
     d.life = Math.floor(rate * (Math.max(d.attack + 3 * T.decay(body('decay')), d.clickAttack + 3 * d.clickTime, d.texLevel ? d.texDecay : 0) + 0.05));
     d.length = T.length(listed('rlen'), p.bpm);      /* LENGTH, a part of a bar at the tempo, only closes the gate */
@@ -515,6 +535,30 @@ function makeCore(rate) {
     return x;
   }
 
+  function texture(b, grain, gate) {      /* one step of the texture: the body before its LEVEL, with noise, through a gate that is a low-pass and a level in one, then its reverb */
+    var x, sum, was;
+    texGate += (gate - texGate) * texSmooth;      /* the gate moves as a vactrol does: not in one sample */
+    var texKeep = Math.exp(-TWO_PI * 30 * Math.pow(d.texOpen, texGate) / texRate), texIn = b + grain * d.texNoise, gated;      /* closed: 30 Hz. Open: OPEN */
+    tex1 = texIn + texKeep * (tex1 - texIn); tex2 = tex1 + texKeep * (tex2 - tex1);
+    gated = tex2 * texGate; sum = 0;
+    for (k = 0; k < 4; k++) {
+      was = texLines[k][texAt[k]];
+      texDamp[k] = was + texDampKeep * (texDamp[k] - was);
+      texLines[k][texAt[k]] = gated * 0.25 + texDamp[k] * texBack[k];
+      texAt[k] = texAt[k] + 1 === texLines[k].length ? 0 : texAt[k] + 1;
+      sum += k & 1 ? -was : was;      /* one echo in two upside down: the lows of the body do not pile up in the tail */
+    }
+    for (k = 0; k < 2; k++) {      /* the two short loops make the echoes dense */
+      was = passLines[k][passAt[k]];
+      passLines[k][passAt[k]] = sum + was * 0.5; sum = was - (sum + was * 0.5) * 0.5;
+      passAt[k] = passAt[k] + 1 === passLines[k].length ? 0 : passAt[k] + 1;
+    }
+    x = gated + sum * d.texReverb;
+    if (d.cutLow) { cutLow1 = x + d.cutLowKeep * (cutLow1 - x); x -= cutLow1; cutLow2 = x + d.cutLowKeep * (cutLow2 - x); x -= cutLow2; }      /* LOW CUT, then HIGH CUT: on the gate's sound and its tail together */
+    if (d.cutHigh) { cutHigh1 = x + d.cutHighKeep * (cutHigh1 - x); cutHigh2 = cutHigh1 + d.cutHighKeep * (cutHigh2 - cutHigh1); x = cutHigh2; }
+    return x * d.texLevel;
+  }
+
   function tick() {
     var b = 0, c = 0, cs = 0, r = 0, grain = 0, gate = 0, x = 0, sum, was, kick;
     if (running) {      /* the sequencer: a hit at each step that is on */
@@ -564,27 +608,13 @@ function makeCore(rate) {
       r = late[(lateAt - d.late + late.length) % late.length];
       lateAt = lateAt + 1 === late.length ? 0 : lateAt + 1;
     }
-    if (d.texLevel) {      /* the texture: the body before its LEVEL, with noise, through a gate that is a low-pass and a level in one, then its reverb */
-      texGate += (gate - texGate) * smooth;      /* the gate moves as a vactrol does: not in one sample */
-      var texKeep = Math.exp(-TWO_PI * 30 * Math.pow(d.texOpen, texGate) / rate), texIn = b + grain * d.texNoise, gated;      /* closed: 30 Hz. Open: OPEN */
-      tex1 = texIn + texKeep * (tex1 - texIn); tex2 = tex1 + texKeep * (tex2 - tex1);
-      gated = tex2 * texGate; sum = 0;
-      for (k = 0; k < 4; k++) {
-        was = texLines[k][texAt[k]];
-        texDamp[k] = was + dampKeep * (texDamp[k] - was);
-        texLines[k][texAt[k]] = gated * 0.25 + texDamp[k] * texBack[k];
-        texAt[k] = texAt[k] + 1 === texLines[k].length ? 0 : texAt[k] + 1;
-        sum += k & 1 ? -was : was;      /* one echo in two upside down: the lows of the body do not pile up in the tail */
+    if (d.texLevel) {
+      if (texEvery === 1) x = texture(b, grain, gate);
+      else {      /* at the FM-1's rate: one step in `texEvery` frames, from their mean; a straight line to the step's output */
+        texSum += b; grainSum += grain;
+        if (++texFrames === texEvery) { texMove = (texture(texSum / texEvery, grainSum / texEvery, gate) - texOut) / texEvery; texFrames = texSum = grainSum = 0; }
+        x = texOut += texMove;
       }
-      for (k = 0; k < 2; k++) {      /* the two short loops make the echoes dense */
-        was = passLines[k][passAt[k]];
-        passLines[k][passAt[k]] = sum + was * 0.5; sum = was - (sum + was * 0.5) * 0.5;
-        passAt[k] = passAt[k] + 1 === passLines[k].length ? 0 : passAt[k] + 1;
-      }
-      x = gated + sum * d.texReverb;
-      if (d.cutLow) { cutLow1 = x + d.cutLowKeep * (cutLow1 - x); x -= cutLow1; cutLow2 = x + d.cutLowKeep * (cutLow2 - x); x -= cutLow2; }      /* LOW CUT, then HIGH CUT: on the gate's sound and its tail together */
-      if (d.cutHigh) { cutHigh1 = x + d.cutHighKeep * (cutHigh1 - x); cutHigh2 = cutHigh1 + d.cutHighKeep * (cutHigh2 - cutHigh1); x = cutHigh2; }
-      x *= d.texLevel;
     }
     /* four volumes: the body's LEVEL is after the inputs of the rumble and of the texture, so a silent body still feeds them */
     b *= d.level * d.bodyVol; c *= d.clickVol; x *= d.texVol; r *= d.rumbleVol;      /* each layer's VOLUME: after all that the layer feeds */
@@ -598,6 +628,7 @@ function makeCore(rate) {
     if (m.hit) hit();
     if (m.run !== undefined) { running = !!m.run; stepCount = 0; untilStep = 0; lfoPhase = 0; ctl = 0;      /* the rumble's LFO starts with the first step */
       if (!running) self.step = -1; }
+    if (m.textureRate !== undefined) { textureRate(m.textureRate); set({}); }      /* 'full' or 'fm1' (any other value is 'full'): not a value of the kick, so a preset does not change it */
     if (m.solo !== undefined) {      /* 'all', or the list of the parts that are solo; an empty list is all the parts */
       solo = null;
       if (m.solo !== 'all' && m.solo.length) { solo = {}; m.solo.forEach(function (part) { solo[part] = true; }); }
@@ -747,6 +778,7 @@ function kickShare() {
   var value = {}, controls = {}, tab = 'click', soloParts = [];      /* `soloParts`: the parts that are heard alone; none is all the parts */
   function copy() { var o = {}; for (var k in value) o[k] = value[k]; return o; }
   function soloLayer() { return soloParts.length ? soloParts : 'all'; }
+  var textureRate = 'full';      /* TEXTURE RATE: how the texture is heard, not a value of the kick. It is in no preset, no file, no link, and is FULL when the page opens */
 
   /* ---- the sound: the engine in the browser's audio thread; in the page's own thread when the browser refuses that ---- */
   var audio = null, post = null, pending = [], readout = document.getElementById('readout'), engineLine = document.getElementById('engine');
@@ -756,7 +788,7 @@ function kickShare() {
   function send(m) { if (m.set) changedByHand(); if (post) post(m); else pending.push(m); }      /* each change of a knob is also kept: see the presets */
   function engineReady(kind, how) {
     post = how;
-    post({ set: copy() }); post({ solo: soloLayer() });
+    post({ set: copy() }); post({ solo: soloLayer() }); post({ textureRate: textureRate });
     pending.forEach(post); pending = [];
     engineLine.textContent = 'Sound: ' + kind + ', ' + audio.sampleRate * 2 + ' samples a second inside.';
   }
@@ -814,17 +846,17 @@ function kickShare() {
   /* the picture's length: 1, 2 or 4 bars at the TEMPO, in seconds */
   function setSpan() { span = Number(document.getElementById('span').value) * 240 / (value.bpm || 120); }
   /* one hit from silence, `count` samples of each wave. It uses nothing from the page: the picture's thread gets its text */
-  function kickShot(values, count, rate) {
+  function kickShot(values, count, rate, textureRate) {
     var core = makeCore(rate), i;
     var made = { count: count, all: new Float32Array(count), body: new Float32Array(count), texture: new Float32Array(count), click: new Float32Array(count), rumble: new Float32Array(count), lfo: new Float32Array(count), hz: new Float32Array(count), hz2: new Float32Array(count) };
-    core.message({ set: values }); core.message({ hit: 1 });
+    core.message({ textureRate: textureRate }); core.message({ set: values }); core.message({ hit: 1 });
     for (i = 0; i < count; i++) {
       core.tick();
       made.all[i] = core.all; made.body[i] = core.body; made.texture[i] = core.texture; made.click[i] = core.click; made.rumble[i] = core.rumble; made.lfo[i] = core.lfo; made.hz[i] = core.hz; made.hz2[i] = core.hz2;
     }
     return made;
   }
-  function render() { shot = kickShot(copy(), Math.floor(span * RATE), RATE); }
+  function render() { shot = kickShot(copy(), Math.floor(span * RATE), RATE, textureRate); }
   /* a bar of the kick takes longer to compute than one frame of the screen. So after the first picture a thread of its own computes it, and a knob that moves does not wait
      for it: the picture follows, one request at a time, the latest values last. When the browser refuses the thread, the page computes the picture itself, as before */
   var painter = null, painting = false, paintAgain = false;
@@ -832,11 +864,11 @@ function kickShare() {
   function paint() {
     if (painting) { paintAgain = true; return; }
     painting = true; paintAgain = false;
-    painter.postMessage({ set: copy(), count: Math.floor(span * RATE), rate: RATE });
+    painter.postMessage({ set: copy(), count: Math.floor(span * RATE), rate: RATE, textureRate: textureRate });
   }
   try {
     painter = new Worker(URL.createObjectURL(new Blob([String(kickTimes), '\n', String(makeCore), '\n', String(kickShot), '\n',
-      'onmessage = function (m) { var made = kickShot(m.data.set, m.data.count, m.data.rate), parts = []; for (var name in made) if (made[name].buffer) parts.push(made[name].buffer); postMessage(made, parts); };'], { type: 'text/javascript' })));
+      'onmessage = function (m) { var made = kickShot(m.data.set, m.data.count, m.data.rate, m.data.textureRate), parts = []; for (var name in made) if (made[name].buffer) parts.push(made[name].buffer); postMessage(made, parts); };'], { type: 'text/javascript' })));
     painter.onmessage = function (m) { shot = m.data; painting = false; if (paintAgain) paint(); redraw(false); };
     painter.onerror = function (e) { e.preventDefault(); paintFailed(e); };
   } catch (error) { paintFailed(error); }
@@ -1224,6 +1256,14 @@ function kickShare() {
       soloParts = soloParts.indexOf(t) < 0 ? soloParts.concat(t) : soloParts.filter(function (other) { return other !== t; });
       this.setAttribute('aria-pressed', String(soloParts.indexOf(t) >= 0));
       send({ solo: soloLayer() });
+    });
+  });
+  var TEXTURE_RATES = ['full', 'fm1'];
+  TEXTURE_RATES.forEach(function (choice) {      /* TEXTURE RATE: one of two, for the sound and for the picture */
+    document.getElementById('trate-' + choice).addEventListener('click', function () {
+      textureRate = choice;
+      TEXTURE_RATES.forEach(function (each) { document.getElementById('trate-' + each).setAttribute('aria-pressed', String(each === choice)); });
+      send({ textureRate: choice }); redraw(true);
     });
   });
   document.getElementById('span').addEventListener('change', function () { setSpan(); redraw(true); });

@@ -26,6 +26,8 @@ The presets you save stay in your browser.
 
 In Presets, Share Kick copies a link with the kick as it plays now: one value for each knob, with no markers. The person who opens the link gets it as a temporary kick, and no saved preset changes. Export File writes a file with the current preset and all its markers, or with all the saved presets: the Export list selects which. Import Preset… adds each preset of a file as a new preset. A link needs the page at a web address: a link made from a file on your disk opens only on your computer.
 
+In the texture's panel, TEXTURE RATE lets you hear the texture as the FM-1 plays it: FULL is the page's own sound, and FM-1 runs the texture at 1/8 of the FM-1's sample rate, as the firmware does. The choice is not saved with the kick, and the page opens on FULL.
+
 ## Test it
 
 ```sh
