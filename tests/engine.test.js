@@ -8,7 +8,7 @@ const path = require('node:path');
 
 const page = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 const engine = page.match(/<script>\n\/\* SPDX[\s\S]*?<\/script>/)[0].replace(/<\/?script>/g, '');
-const { makeCore, makeKickEngine, kickShare } = new Function(engine + '; return { makeCore, makeKickEngine, kickShare };')();
+const { makeCore, makeKickEngine, kickShare, makeTube } = new Function(engine + '; return { makeCore, makeKickEngine, kickShare, makeTube };')();
 const RATE = 96000;
 
 /* one hit from silence: the layers' samples for `seconds` */
@@ -414,3 +414,38 @@ for (const [rlen, bpm, bars] of [[1, 120, 1 / 8], [2, 120, 1 / 4], [3, 120, 1 / 
 }
 
 console.log('engine: all tests pass');
+
+/* FM-1 DRIVE: the tube stage is the firmware's, to the sample. A sine of 800 frames near a full sample for 12 000 frames, then silence, 20 000 frames in all, at the
+   FM-1's rate: the hash of every sample (FNV-1a on 32 bits) and three samples are what drone_kick_drive of the firmware (app/drone.h, f17e984) gives */
+for (const [drive, hash, early, mid, after] of [[19, 741726500, 20873, 28583, 125], [96, 609043407, 9703, 15969, 4559], [127, 1630309439, 1698, 11008, 5654]]) {
+  const tube = makeTube(0), wave = [];
+  let h = 2166136261;
+  tube.set(drive);
+  for (let i = 0; i < 20000; i++) wave.push(tube.run(i < 12000 ? Math.round(30000 * Math.sin(2 * Math.PI * i / 800)) : 0));
+  for (const v of wave) h = Math.imul(h ^ (v >>> 0), 16777619) >>> 0;
+  assert.deepStrictEqual([wave[100], wave[5000], wave[12500]], [early, mid, after], `FM-1 DRIVE ${drive}: three samples are the firmware's`);
+  assert.strictEqual(h, hash, `FM-1 DRIVE ${drive}: every sample is the firmware's`);
+}
+/* FM-1 DRIVE 0, and a core that never had a DRIVE: the kick as it is, to the bit. DRIVE up: another sound, within full level. Back at 0: the kick as it is again */
+{
+  const run = (drives) => { const kick = makeKickEngine(48000), out = new Float32Array(48000), all = [];
+    for (const drive of drives) { if (drive !== null) kick.message({ fm1Drive: drive }); kick.message({ hit: 1 }); kick.process(out); all.push(Float32Array.from(out)); }
+    return all; };
+  const plain = run([null, null, null]), zero = run([0, 0, 0]), driven = run([127, 0, 0]), bad = run(['x', -1, 200]);
+  assert.deepStrictEqual(zero, plain, 'FM-1 DRIVE 0: the kick as it is, to the bit');
+  assert.deepStrictEqual(bad, plain, 'an FM-1 DRIVE that is no value of the knob is 0');
+  assert.ok(allFinite(driven[0]) && peak(driven[0]) <= 1, 'FM-1 DRIVE 127: within full level');
+  assert.ok(driven[0].some((v, i) => Math.abs(v - plain[0][i]) > 0.01), 'FM-1 DRIVE 127: another sound');
+  assert.deepStrictEqual(driven[2], plain[2], 'FM-1 DRIVE back at 0: a second later the kick is as it is, to the bit');
+}
+/* FM-1 DRIVE on a part that is solo: the stage is on what is heard */
+{
+  const core = makeCore(RATE), plain = makeCore(RATE);
+  let differs = false;
+  for (const each of [core, plain]) { each.message({ solo: ['body'] }); each.message({ hit: 1 }); }
+  core.message({ fm1Drive: 127 });
+  for (let i = 0; i < RATE / 4; i++) { core.tick(); plain.tick(); differs = differs || Math.abs(core.out - plain.out) > 0.01; assert.ok(Number.isFinite(core.out)); }
+  assert.ok(differs, 'FM-1 DRIVE 127 with the body solo: the body alone is driven');
+}
+console.log('FM-1 DRIVE: ok');
+

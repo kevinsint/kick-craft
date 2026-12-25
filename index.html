@@ -115,7 +115,8 @@ section { display: grid; gap: var(--s2); }
 .knob input[type="range"] { width: 100%; min-height: 44px; accent-color: var(--lit); }
 /* a MOD LEVEL: a wide slider, its markers above it, and the marker's knobs in a box below */
 .morph, .rate { display: grid; gap: var(--s1); font-family: var(--mono); }
-.morph .name, .morph output, .rate .name { color: var(--lit); font-weight: 600; }
+.morph .name, .morph output, .rate .name, .rate output { color: var(--lit); font-weight: 600; }
+.drive input[type="range"] { display: block; width: 100%; max-width: 480px; min-height: 44px; margin: 0; accent-color: var(--lit); }      /* FM-1 DRIVE: as a MOD LEVEL's slider */
 .rate .btn[aria-pressed="true"]::before { content: "\25CF\00A0"; content: "\25CF\00A0" / ""; }      /* TEXTURE RATE: the choice has a dot, not only a colour */
 .track { position: relative; padding: 56px 22px 0; }
 .marks { position: absolute; inset: 0 0 auto 0; height: 56px; }
@@ -149,7 +150,7 @@ section { display: grid; gap: var(--s2); }
   <section class="instrument" aria-labelledby="h-title">
     <div class="top">
       <h1 id="h-title">Kick Craft</h1>
-      <p class="version">Draft 67</p>
+      <p class="version">Draft 68</p>
     </div>
     <div class="device">
       <div class="row">
@@ -176,6 +177,13 @@ section { display: grid; gap: var(--s2); }
           <canvas id="cursor" aria-hidden="true"></canvas>
         </div>
         <p class="readout"><span id="readout"></span> <span id="engine" role="status"></span> <span id="page-status" role="status"></span></p>
+        <div class="rate drive">
+          <div class="row">
+            <label class="name" for="in-fm1drive">FM-1 DRIVE</label> <output id="drive-shown" for="in-fm1drive"></output>
+          </div>
+          <input id="in-fm1drive" type="range" min="0" max="127" step="1" value="0" aria-describedby="drive-help">
+          <p class="hint" id="drive-help">The DRIVE knob of the FM-1: a tube stage at the end of the kick. This value is not saved with the kick.</p>
+        </div>
         <div class="under">
           <div class="morph slide" id="slide-click" role="group" aria-labelledby="c-name" hidden>
             <div class="row">
@@ -417,6 +425,53 @@ function kickTimes() {
 }
 
 /* the kick, one sample for each tick(), at `rate` samples a second */
+/* FM-1 DRIVE: the tube stage at the end of the FM-1's kick (drone_kick_drive in the firmware's app/drone.h, f17e984), in the firmware's own whole numbers: a full
+   sample is 32767. A gain of 1 to 16 into a soft bound at a bias off its middle, so that the two halves bend differently; the bias follows the sound's size (the sag),
+   which also pulls the level down; what the bias adds below 7 Hz is taken off. `twice`: 1 when the stage runs at twice the FM-1's rate (the page's core), so that the
+   sag and what is taken off keep their times; 0 is the FM-1's own, to the sample. DRIVE 0 leaves the sound as it is */
+function makeTube(twice) {
+  var v = null, sag = 0, dc = 0, UP = 7 + twice, DOWN = 12 + twice, SLOW = 10 + twice, ROUND = Math.pow(2, SLOW) - 1;
+  function shift(x, n) { return Math.floor(x / Math.pow(2, n)); }      /* the firmware's >>: down, for a value below 0 too */
+  function exp(log) {      /* 2^(log / 4096), 256 at 8 * 4096: the firmware's drone_exp_q12 */
+    var whole = shift(log, 12), part = log - whole * 4096, value = 4096 + part - shift(shift(part * (4096 - part), 12) * 1408, 12);
+    return whole >= 12 ? value * Math.pow(2, whole - 12) : shift(value, 12 - whole);
+  }
+  function soft(x) {      /* the firmware's soft bound: x - 0.148 x^3, flat from 1.5 full samples */
+    var size = Math.abs(x);
+    if (size >= 49152) return x < 0 ? -32767 : 32767;
+    size -= shift(shift(shift(size * size, 15) * size, 15) * 4855, 15);
+    size = Math.min(size, 32767);
+    return x < 0 ? -size : size;
+  }
+  function set(drive) {      /* 0 .. 127 */
+    var q8 = Math.max(0, Math.min(127, Math.round(drive))) * 256, half;
+    if (!q8) { v = null; sag = 0; return; }
+    v = { gain: exp(8 * 4096 + Math.trunc(q8 * 16384 / (127 * 256))), bias: Math.trunc(q8 * 9830 / (127 * 256)), droop: Math.trunc(q8 * 64 / (127 * 256)),
+      lean: shift(Math.trunc(q8 * 4096 / (127 * 256)) * exp(8 * 4096 + Math.trunc(q8 * 8192 / (127 * 256))), 8), mix: Math.trunc((q8 * 128 + 127 * 128) / (127 * 256)) };
+    half = shift(16384 * v.gain, 8);
+    v.makeUp = Math.trunc(16384 * 32768 / Math.trunc((soft(v.bias + half) - soft(v.bias - half)) / 2));
+  }
+  function run(x) {      /* one sample, in the firmware's units */
+    var size, bias, bent, y, apart;
+    if (!v) {      /* DRIVE at 0: what was taken off goes to 0, with no step */
+      if (dc) { dc -= shift(dc + (dc > 0 ? ROUND : 0), SLOW); x -= shift(dc, 8); }
+      return x;
+    }
+    size = Math.min(Math.abs(x), 32767);
+    sag += shift(size - sag, size > sag ? UP : DOWN);
+    bias = shift(sag * v.lean, 12) + v.bias;
+    bent = soft(shift(x * v.gain, 8) + bias) - soft(bias);
+    bent = shift(bent * shift(v.makeUp, 1), 14);
+    bent = shift(bent * (256 - shift(sag * v.droop, 15)), 8);
+    y = x + shift((bent - x) * v.mix, 7);
+    apart = (y - x) * 256 - dc;
+    dc += shift(apart + (apart > 0 ? ROUND : 0), SLOW);
+    return y - shift(dc, 8);
+  }
+  /* `of`: a level where 1 is a full sample. At DRIVE 0 with nothing left to let go, the level as it is, to the bit: not in the firmware's steps */
+  return { set: set, run: run, of: function (level) { return !v && !dc ? level : run(Math.round(level * 32767)) / 32767; } };
+}
+
 function makeCore(rate) {
   var T = kickTimes(), TWO_PI = 2 * Math.PI;
   var ECHO = [0.0297, 0.0371, 0.0411, 0.0533];      /* the rumble's four echoes, in seconds: no two in a simple ratio */
@@ -457,6 +512,9 @@ function makeCore(rate) {
   var solo = null, running = false, stepCount = 0, untilStep = 0;
   var vb = 0, vt = 0, vs = 0, vh = 0, vh2 = 0, vn = 0, vg = 0;      /* one voice's sample: body, click and noise, click alone, the two pitches, the texture's noise and its gate */
   var self = { out: 0, all: 0, body: 0, click: 0, rumble: 0, texture: 0, lfo: 0, hz: 0, hz2: 0, step: -1, hits: 0 };
+  /* FM-1 DRIVE, a way to listen and not a part of the kick: the FM-1's tube stage on what is heard (the FM-1 has it after its own two filters, which the page has not).
+     One for all the layers and one for the parts that are solo, each with what it keeps */
+  var driveOn = false, tubeAll = makeTube(1), tubeSolo = makeTube(1);
 
   function set(values) {
     for (var name in values) p[name] = values[name];
@@ -633,6 +691,7 @@ function makeCore(rate) {
     self.all = Math.tanh((b + c + x) * 0.7) + r;       /* a soft top for the sum: the layers together never break up */
     /* SOLO: the parts that are solo, mixed as in the kick. The click with no body is the click's own wave: in FM and RING it is inside the body */
     self.out = !solo ? self.all : Math.tanh(((solo.body ? b : 0) + (solo.click ? (solo.body ? c : cs * d.clickVol) : 0) + (solo.texture ? x : 0)) * 0.7) + (solo.rumble ? r : 0);
+    if (driveOn) { self.all = tubeAll.of(self.all); self.out = solo ? tubeSolo.of(self.out) : self.all; }
   }
   function message(m) {
     if (m.set) set(m.set);
@@ -640,6 +699,10 @@ function makeCore(rate) {
     if (m.run !== undefined) { running = !!m.run; stepCount = 0; untilStep = 0; lfoPhase = 0; ctl = 0;      /* the rumble's LFO starts with the first step */
       if (!running) self.step = -1; }
     if (m.textureRate !== undefined) { textureRate(m.textureRate); set({}); }      /* 'full' or 'fm1' (any other value is 'full'): not a value of the kick, so a preset does not change it */
+    if (m.fm1Drive !== undefined) {      /* 0 .. 127 (any other value is 0): not a value of the kick, so a preset does not change it. Once on, the stage stays in the path: at 0 it lets go of what it took off */
+      var drive = Number(m.fm1Drive) >= 0 && Number(m.fm1Drive) <= 127 ? Number(m.fm1Drive) : 0;
+      driveOn = driveOn || drive > 0; tubeAll.set(drive); tubeSolo.set(drive);
+    }
     if (m.solo !== undefined) {      /* 'all', or the list of the parts that are solo; an empty list is all the parts */
       solo = null;
       if (m.solo !== 'all' && m.solo.length) { solo = {}; m.solo.forEach(function (part) { solo[part] = true; }); }
@@ -790,6 +853,7 @@ function kickShare() {
   function copy() { var o = {}; for (var k in value) o[k] = value[k]; return o; }
   function soloLayer() { return soloParts.length ? soloParts : 'all'; }
   var textureRate = 'full';      /* TEXTURE RATE: how the texture is heard, not a value of the kick. It is in no preset, no file, no link, and is FULL when the page opens */
+  var fm1Drive = 0;      /* FM-1 DRIVE: the FM-1's DRIVE knob, 0 .. 127, on what is heard. As TEXTURE RATE it is not a value of the kick: in no preset, no file, no link, and 0 when the page opens */
 
   /* ---- the sound: the engine in the browser's audio thread; in the page's own thread when the browser refuses that ---- */
   var audio = null, post = null, pending = [], readout = document.getElementById('readout'), engineLine = document.getElementById('engine');
@@ -799,7 +863,7 @@ function kickShare() {
   function send(m) { if (m.set) changedByHand(); if (post) post(m); else pending.push(m); }      /* each change of a knob is also kept: see the presets */
   function engineReady(kind, how) {
     post = how;
-    post({ set: copy() }); post({ solo: soloLayer() }); post({ textureRate: textureRate });
+    post({ set: copy() }); post({ solo: soloLayer() }); post({ textureRate: textureRate }); post({ fm1Drive: fm1Drive });
     pending.forEach(post); pending = [];
     engineLine.textContent = 'Sound: ' + kind + ', ' + audio.sampleRate * 2 + ' samples a second inside.';
   }
@@ -818,7 +882,7 @@ function kickShare() {
     try { audio = new Context({ latencyHint: 'interactive' }); }
     catch (error) { console.error('DR1 Kick: no audio context.', error && error.name); engineLine.textContent = 'The sound did not start. Reload the page and try again.'; audio = null; return false; }
     if (audio.audioWorklet && window.AudioWorkletNode) {
-      var url = URL.createObjectURL(new Blob([String(kickTimes), '\n', String(makeCore), '\n', String(makeKickEngine), '\n', WORKLET], { type: 'text/javascript' }));
+      var url = URL.createObjectURL(new Blob([String(kickTimes), '\n', String(makeTube), '\n', String(makeCore), '\n', String(makeKickEngine), '\n', WORKLET], { type: 'text/javascript' }));
       audio.audioWorklet.addModule(url).then(function () {
         var node = new AudioWorkletNode(audio, 'dr1-kick', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
         node.port.onmessage = function (m) { if (m.data.hitAt !== undefined) onHit(m.data.hitAt); else onStep(m.data.step); };
@@ -857,17 +921,17 @@ function kickShare() {
   /* the picture's length: 1, 2 or 4 bars at the TEMPO, in seconds */
   function setSpan() { span = Number(document.getElementById('span').value) * 240 / (value.bpm || 120); }
   /* one hit from silence, `count` samples of each wave. It uses nothing from the page: the picture's thread gets its text */
-  function kickShot(values, count, rate, textureRate) {
+  function kickShot(values, count, rate, textureRate, fm1Drive) {
     var core = makeCore(rate), i;
     var made = { count: count, all: new Float32Array(count), body: new Float32Array(count), texture: new Float32Array(count), click: new Float32Array(count), rumble: new Float32Array(count), lfo: new Float32Array(count), hz: new Float32Array(count), hz2: new Float32Array(count) };
-    core.message({ textureRate: textureRate }); core.message({ set: values }); core.message({ hit: 1 });
+    core.message({ textureRate: textureRate }); core.message({ fm1Drive: fm1Drive }); core.message({ set: values }); core.message({ hit: 1 });
     for (i = 0; i < count; i++) {
       core.tick();
       made.all[i] = core.all; made.body[i] = core.body; made.texture[i] = core.texture; made.click[i] = core.click; made.rumble[i] = core.rumble; made.lfo[i] = core.lfo; made.hz[i] = core.hz; made.hz2[i] = core.hz2;
     }
     return made;
   }
-  function render() { shot = kickShot(copy(), Math.floor(span * RATE), RATE, textureRate); }
+  function render() { shot = kickShot(copy(), Math.floor(span * RATE), RATE, textureRate, fm1Drive); }
   /* a bar of the kick takes longer to compute than one frame of the screen. So after the first picture a thread of its own computes it, and a knob that moves does not wait
      for it: the picture follows, one request at a time, the latest values last. When the browser refuses the thread, the page computes the picture itself, as before */
   var painter = null, painting = false, paintAgain = false;
@@ -875,11 +939,11 @@ function kickShare() {
   function paint() {
     if (painting) { paintAgain = true; return; }
     painting = true; paintAgain = false;
-    painter.postMessage({ set: copy(), count: Math.floor(span * RATE), rate: RATE, textureRate: textureRate });
+    painter.postMessage({ set: copy(), count: Math.floor(span * RATE), rate: RATE, textureRate: textureRate, fm1Drive: fm1Drive });
   }
   try {
-    painter = new Worker(URL.createObjectURL(new Blob([String(kickTimes), '\n', String(makeCore), '\n', String(kickShot), '\n',
-      'onmessage = function (m) { var made = kickShot(m.data.set, m.data.count, m.data.rate, m.data.textureRate), parts = []; for (var name in made) if (made[name].buffer) parts.push(made[name].buffer); postMessage(made, parts); };'], { type: 'text/javascript' })));
+    painter = new Worker(URL.createObjectURL(new Blob([String(kickTimes), '\n', String(makeTube), '\n', String(makeCore), '\n', String(kickShot), '\n',
+      'onmessage = function (m) { var made = kickShot(m.data.set, m.data.count, m.data.rate, m.data.textureRate, m.data.fm1Drive), parts = []; for (var name in made) if (made[name].buffer) parts.push(made[name].buffer); postMessage(made, parts); };'], { type: 'text/javascript' })));
     painter.onmessage = function (m) { shot = m.data; painting = false; if (paintAgain) paint(); redraw(false); };
     painter.onerror = function (e) { e.preventDefault(); paintFailed(e); };
   } catch (error) { paintFailed(error); }
@@ -1277,6 +1341,13 @@ function kickShare() {
       send({ textureRate: choice }); redraw(true);
     });
   });
+  (function () {      /* FM-1 DRIVE: for the sound and for the picture */
+    var input = document.getElementById('in-fm1drive'), shown = document.getElementById('drive-shown');
+    function show() { var text = Math.round(fm1Drive / 127 * 100) + ' %'; shown.textContent = text; input.setAttribute('aria-valuetext', text); }
+    input.value = 0;      /* a reload does not keep it: the browser may fill the slider with its last place */
+    input.addEventListener('input', function () { fm1Drive = Number(input.value); show(); send({ fm1Drive: fm1Drive }); redraw(true); });
+    show();
+  }());
   document.getElementById('span').addEventListener('change', function () { setSpan(); redraw(true); });
   window.addEventListener('keydown', function (e) {
     var tag = e.target && e.target.tagName;
