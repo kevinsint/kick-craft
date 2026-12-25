@@ -116,6 +116,8 @@ section { display: grid; gap: var(--s2); }
 /* a MOD LEVEL: a wide slider, its markers above it, and the marker's knobs in a box below */
 .morph, .rate { display: grid; gap: var(--s1); font-family: var(--mono); }
 .morph .name, .morph output, .rate .name, .rate output { color: var(--lit); font-weight: 600; }
+#tune-help { font-family: var(--mono); margin: 0; }
+.tuning { max-width: 32rem; min-width: 0; grid-template-columns: repeat(auto-fill, minmax(min(13rem, 100%), 1fr)); }      /* KICK TUNE and TEXTURE TUNE: two knobs, not the full width */
 .drive input[type="range"] { display: block; width: 100%; max-width: 480px; min-height: 44px; margin: 0; accent-color: var(--lit); }      /* FM-1 DRIVE: as a MOD LEVEL's slider */
 .rate .btn[aria-pressed="true"]::before { content: "\25CF\00A0"; content: "\25CF\00A0" / ""; }      /* TEXTURE RATE: the choice has a dot, not only a colour */
 .track { position: relative; padding: 56px 22px 0; }
@@ -150,7 +152,7 @@ section { display: grid; gap: var(--s2); }
   <section class="instrument" aria-labelledby="h-title">
     <div class="top">
       <h1 id="h-title">Kick Craft</h1>
-      <p class="version">Draft 69</p>
+      <p class="version">Draft 70</p>
     </div>
     <div class="device">
       <div class="row">
@@ -177,6 +179,8 @@ section { display: grid; gap: var(--s2); }
           <canvas id="cursor" aria-hidden="true"></canvas>
         </div>
         <p class="readout"><span id="readout"></span> <span id="engine" role="status"></span> <span id="page-status" role="status"></span></p>
+        <div class="knobs tuning" id="tune-knobs" role="group" aria-label="Tuning of the whole kick" aria-describedby="tune-help"></div>
+        <p class="hint" id="tune-help">KICK TUNE moves the click and the body together, in semitones. TEXTURE TUNE moves the texture’s OPEN, LOW CUT and HIGH CUT with them.</p>
         <div class="rate drive">
           <div class="row">
             <label class="name" for="in-fm1drive">FM-1 DRIVE</label> <output id="drive-shown" for="in-fm1drive"></output>
@@ -487,7 +491,7 @@ function makeCore(rate) {
   var T = kickTimes(), TWO_PI = 2 * Math.PI;
   var ECHO = [0.0297, 0.0371, 0.0411, 0.0533];      /* the rumble's four echoes, in seconds: no two in a simple ratio */
   /* each layer has a MOD LEVEL (`mod`), a number of markers less 2 (`pts`) and a VOLUME (`vol`, 127 is full), which is the last thing before the mix */
-  var p = { bmod: 0, bpts: -1, bvol: 127, cmod: 0, cpts: -1, cvol: 127, rmod: 0, rpts: -1, rvol: 127, tmod: 0, tpts: -1, tvol: 127, bpm: 120, steps: 16, div: 3, pat: 0x1111 };
+  var p = { bmod: 0, bpts: -1, bvol: 127, cmod: 0, cpts: -1, cvol: 127, rmod: 0, rpts: -1, rvol: 127, tmod: 0, tpts: -1, tvol: 127, bpm: 120, steps: 16, div: 3, pat: 0x1111, ktune: 0, ttune: 0 };
   /* every knob of a layer has a value at each of the 5 markers of the layer's MOD LEVEL: the name, then the first value */
   var BODY_FIRST = { level: 100, attack: 0, acurve: 100, decay: 64, drive: 30, type: 0, phase: 0, hpf: 1 }, CLICK_FIRST = { click: 71, mode: 0, tone: 80 };
   var TEX_FIRST = { tex: 64, tattack: 0, tdecay: 64, tcurve: 0, topen: 90, tnoise: 50, trev: 40, tsize: 64, tlow: 0, thigh: 127 };
@@ -534,20 +538,23 @@ function makeCore(rate) {
     function tex(knob) { return T.morph(p, knob, 't'); }
     function rum(knob) { return T.morph(p, knob, 'r'); }
     function listed(knob) { return Math.round(rum(knob)); }      /* a knob with a list of values: the nearest one between two markers */
-    d.note = 16.3516 * Math.pow(2, T.morph(p, 'pitch', 'b') / 12);       /* 0 is C0 */
+    /* KICK TUNE: the parts of the drum tuned together, in semitones. The body's PITCH and the click's TUNE move by it, and so does the texture's share of the body.
+       TEXTURE TUNE ON: the texture's own OPEN, LOW CUT and HIGH CUT move by it too */
+    var tuned = Math.pow(2, p.ktune / 12), texTuned = p.ttune ? tuned : 1;
+    d.note = 16.3516 * Math.pow(2, T.morph(p, 'pitch', 'b') / 12) * tuned;       /* 0 is C0 */
     d.attack = T.attack(body('attack')); d.attackBend = 5 - body('acurve') / 127 * 15; d.levelTau = T.decay(body('decay')) / 5;
     d.depth = T.depth(T.morph(p, 'depth', 'b')); d.octaves = T.morph(p, 'sweep', 'b') / 127 * 5; d.snap = T.morph(p, 'curve', 'b') / 127;
     d.gain = 1 + body('drive') / 127 * 15; d.wet = Math.min(1, body('drive') / 16); d.bend = body('drive') / 127;
     d.hold = 1 + Math.floor(body('drive') / 127 * 24 * rate / 48000); d.crush = Math.pow(2, 11 - body('drive') / 127 * 8);      /* CRUSH: fewer samples, fewer bits */
     d.amount = click('click') / 127; d.mode = Math.round(click('mode')); d.type = Math.round(body('type')); d.hpf = Math.round(body('hpf')); d.level = body('level') / 127; d.phase = body('phase') / 128;
-    d.bodyVol = p.bvol / 127; d.clickVol = p.cvol / 127; d.texVol = p.tvol / 127; d.rumbleVol = p.rvol / 127; d.clickHz = T.tune(T.morph(p, 'tune', 'c')); d.clickTime = T.snap(T.morph(p, 'snap', 'c')); d.clickTau = d.clickTime / 5;
+    d.bodyVol = p.bvol / 127; d.clickVol = p.cvol / 127; d.texVol = p.tvol / 127; d.rumbleVol = p.rvol / 127; d.clickHz = T.tune(T.morph(p, 'tune', 'c')) * tuned; d.clickTime = T.snap(T.morph(p, 'snap', 'c')); d.clickTau = d.clickTime / 5;
     d.clickAttack = T.clickAttack(T.morph(p, 'cattack', 'c')); d.clickOct = T.morph(p, 'bend', 'c') / 127 * 5; d.clickSnap = T.morph(p, 'ccurve', 'c') / 127;
     d.noiseLevel = T.morph(p, 'noise', 'c') / 127 * 2.5 * d.amount;      /* the noise is part of the click: the click's LEVEL moves it too */ d.noiseKeep = Math.exp(-TWO_PI * T.tone(click('tone')) / (rate / noiseEvery));
     d.hpKeep = 1 - TWO_PI * 30 / rate;
-    d.texLevel = tex('tex') / 127; d.texAttack = T.textureAttack(tex('tattack')); d.texDecay = T.textureDecay(tex('tdecay')); d.texBend = 5 - tex('tcurve') / 127 * 15; d.texOpen = T.textureOpen(tex('topen')) / 30;
+    d.texLevel = tex('tex') / 127; d.texAttack = T.textureAttack(tex('tattack')); d.texDecay = T.textureDecay(tex('tdecay')); d.texBend = 5 - tex('tcurve') / 127 * 15; d.texOpen = T.textureOpen(tex('topen')) * texTuned / 30;
     d.texNoise = tex('tnoise') / 127 * 3; d.texReverb = tex('trev') / 127;
     d.cutLow = tex('tlow') > 0; d.cutHigh = tex('thigh') < 127;
-    d.cutLowKeep = Math.exp(-TWO_PI * T.textureLow(tex('tlow')) / texRate); d.cutHighKeep = Math.exp(-TWO_PI * T.textureHigh(tex('thigh')) / texRate);
+    d.cutLowKeep = Math.exp(-TWO_PI * T.textureLow(tex('tlow')) * texTuned / texRate); d.cutHighKeep = Math.exp(-TWO_PI * Math.min(T.textureHigh(tex('thigh')) * texTuned, texRate / 2) / texRate);
     for (k = 0; k < 4; k++) texBack[k] = Math.pow(0.001, TEX_ECHO[k] / T.textureSize(tex('tsize')));
     if (!d.texLevel) { for (k = 0; k < 4; k++) { texLines[k].fill(0); texDamp[k] = 0; } passLines[0].fill(0); passLines[1].fill(0); texGate = tex1 = tex2 = cutLow1 = cutLow2 = cutHigh1 = cutHigh2 = 0; texFrames = texSum = grainSum = texOut = texMove = 0; }
     /* a voice lives as long as its longest part: the texture's noise goes on until its gate is closed */
@@ -860,6 +867,11 @@ function kickShare() {
     { id: 'trigs', name: 'TRIGS', where: 'STEPS set', min: 1, max: 32, value: 4, text: plain },
     { id: 'shift', name: 'SHIFT', where: 'STEPS set', min: 0, max: 31, value: 0, text: plain }
   ];
+  /* the whole drum, tuned together: values of the kick, saved with it. A preset from before them has 0 st and OFF, and sounds as it did */
+  var TUNING = [
+    { id: 'ktune', name: 'KICK TUNE', where: 'NOT ON FM-1 YET', min: -24, max: 24, value: 0, text: function (v) { return (v > 0 ? '+' : v < 0 ? '\u2212' : '') + Math.abs(v) + ' st'; } },
+    { id: 'ttune', name: 'TEXTURE TUNE', where: 'NOT ON FM-1 YET', options: ['OFF', 'ON'], value: 0 }
+  ];
   var value = {}, controls = {}, tab = 'click', soloParts = [];      /* `soloParts`: the parts that are heard alone; none is all the parts */
   function copy() { var o = {}; for (var k in value) o[k] = value[k]; return o; }
   function soloLayer() { return soloParts.length ? soloParts : 'all'; }
@@ -1166,6 +1178,7 @@ function kickShare() {
     });
   }
   build(document.getElementById('seq-knobs'), SEQ);
+  build(document.getElementById('tune-knobs'), TUNING);
   value.pat = evenPattern();      /* the steps have their buttons: no knob from build() */
   controls.pat = { input: {}, show: function () {}, low: 0, high: 4294967295, first: value.pat };
 

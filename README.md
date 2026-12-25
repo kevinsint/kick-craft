@@ -28,6 +28,8 @@ In Presets, Share Kick copies a link with the kick as it plays now: one value fo
 
 In the texture's panel, TEXTURE RATE lets you hear the texture as the FM-1 plays it: FULL is the page's own sound, and FM-1 runs the texture at 1/8 of the FM-1's sample rate, as the firmware does. The choice is not saved with the kick, and the page opens on FULL.
 
+Below the picture, KICK TUNE tunes the parts of the drum together, from -24 to +24 semitones: the body's PITCH and the click's TUNE move by it, and the texture's share of the body with them. With TEXTURE TUNE on, the texture's own OPEN, LOW CUT and HIGH CUT move by it too. Both are values of the kick, saved with it; a preset from before them has 0 st and OFF and sounds as it did. The rumble's own filters do not move.
+
 Below the picture, FM-1 DRIVE is the DRIVE knob of the FM-1's kick: a tube stage at the end of the kick, the firmware's own code in whole numbers, for the sound and for the picture. Its upper half rounds before its lower one, and a loud hit sags. Up to 70 % it is one tube; from there to 100 % a second tube comes in after the first and rounds the other half too. It is not saved with the kick, and the page opens with it at 0 %, where the kick is as it is.
 
 ## Test it

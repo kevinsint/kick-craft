@@ -450,3 +450,24 @@ for (const [drive, hash, early, mid, after] of [[19, 741726500, 20873, 28583, 12
 }
 console.log('FM-1 DRIVE: ok');
 
+/* KICK TUNE: the parts of the drum tuned together. At 0 st the kick is as it is, to the bit; at +12 st the body's pitch and the click's are twice as high at each frame;
+   the texture's own filters move only with TEXTURE TUNE on, and TEXTURE TUNE alone, at 0 st, changes nothing */
+{
+  const shot = (values) => { const core = makeCore(RATE), n = RATE / 4, out = { all: new Float32Array(n), texture: new Float32Array(n), hz: new Float32Array(n), hz2: new Float32Array(n) };
+    core.message({ set: values }); core.message({ hit: 1 });
+    for (let i = 0; i < n; i++) { core.tick(); for (const name in out) out[name][i] = core[name]; }
+    return out; };
+  const bright = { tex1: 127, topen1: 60, tlow1: 40, thigh1: 80 };
+  const plain = shot(bright), zero = shot({ ...bright, ktune: 0, ttune: 1 }), up = shot({ ...bright, ktune: 12 }), upTex = shot({ ...bright, ktune: 12, ttune: 1 }), down = shot({ ...bright, ktune: -12 });
+  assert.deepStrictEqual(zero.all, plain.all, 'KICK TUNE 0 st, TEXTURE TUNE ON: the kick as it is, to the bit');
+  for (let i = 1; i < RATE / 4; i += 97) {
+    assert.ok(Math.abs(up.hz[i] / plain.hz[i] - 2) < 1e-6 && Math.abs(up.hz2[i] / plain.hz2[i] - 2) < 1e-6, 'KICK TUNE +12 st: the body and the click are an octave up, together');
+    assert.ok(Math.abs(down.hz[i] / plain.hz[i] - 0.5) < 1e-6 && Math.abs(down.hz2[i] / plain.hz2[i] - 0.5) < 1e-6, 'KICK TUNE -12 st: an octave down, together');
+  }
+  assert.ok(allFinite(up.all) && allFinite(upTex.all) && allFinite(down.all), 'KICK TUNE: no bad value');
+  assert.ok(upTex.texture.some((v, i) => Math.abs(v - up.texture[i]) > 1e-4), 'TEXTURE TUNE ON: the texture is another sound at +12 st');
+  const far = shot({ ...bright, thigh1: 126, ktune: 24, ttune: 1 });
+  assert.ok(allFinite(far.all), 'KICK TUNE +24 st with TEXTURE TUNE and HIGH CUT near its top: no bad value');
+}
+console.log('KICK TUNE: ok');
+
