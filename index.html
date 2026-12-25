@@ -150,7 +150,7 @@ section { display: grid; gap: var(--s2); }
   <section class="instrument" aria-labelledby="h-title">
     <div class="top">
       <h1 id="h-title">Kick Craft</h1>
-      <p class="version">Draft 68</p>
+      <p class="version">Draft 69</p>
     </div>
     <div class="device">
       <div class="row">
@@ -182,7 +182,7 @@ section { display: grid; gap: var(--s2); }
             <label class="name" for="in-fm1drive">FM-1 DRIVE</label> <output id="drive-shown" for="in-fm1drive"></output>
           </div>
           <input id="in-fm1drive" type="range" min="0" max="127" step="1" value="0" aria-describedby="drive-help">
-          <p class="hint" id="drive-help">The DRIVE knob of the FM-1: a tube stage at the end of the kick. This value is not saved with the kick.</p>
+          <p class="hint" id="drive-help">The DRIVE knob of the FM-1: one tube up to 70 %, then a second tube comes in, up to 100 %. This value is not saved with the kick.</p>
         </div>
         <div class="under">
           <div class="morph slide" id="slide-click" role="group" aria-labelledby="c-name" hidden>
@@ -425,12 +425,13 @@ function kickTimes() {
 }
 
 /* the kick, one sample for each tick(), at `rate` samples a second */
-/* FM-1 DRIVE: the tube stage at the end of the FM-1's kick (drone_kick_drive in the firmware's app/drone.h, f17e984), in the firmware's own whole numbers: a full
-   sample is 32767. A gain of 1 to 16 into a soft bound at a bias off its middle, so that the two halves bend differently; the bias follows the sound's size (the sag),
-   which also pulls the level down; what the bias adds below 7 Hz is taken off. `twice`: 1 when the stage runs at twice the FM-1's rate (the page's core), so that the
+/* FM-1 DRIVE: the tube stage at the end of the FM-1's kick (drone_kick_drive in the firmware's app/drone.h), in the firmware's own whole numbers: a full sample is
+   32767. A gain of 1 to 16 into a soft bound at a bias off its middle, so that the two halves bend differently; the bias follows the sound's size (the sag), which also
+   pulls the level down; what the bias adds below 7 Hz is taken off. Up to 70 % of DRIVE that is one tube; from there to the top a second tube comes in after it, turned
+   over, with a gain of 1 to 4: it rounds the half that the first one left long. `twice`: 1 when the stage runs at twice the FM-1's rate (the page's core), so that the
    sag and what is taken off keep their times; 0 is the FM-1's own, to the sample. DRIVE 0 leaves the sound as it is */
 function makeTube(twice) {
-  var v = null, sag = 0, dc = 0, UP = 7 + twice, DOWN = 12 + twice, SLOW = 10 + twice, ROUND = Math.pow(2, SLOW) - 1;
+  var UP = 7 + twice, DOWN = 12 + twice, SLOW = 10 + twice, ROUND = Math.pow(2, SLOW) - 1, CROSS = 89 * 256, first = stage(false), second = stage(true), on = false;
   function shift(x, n) { return Math.floor(x / Math.pow(2, n)); }      /* the firmware's >>: down, for a value below 0 too */
   function exp(log) {      /* 2^(log / 4096), 256 at 8 * 4096: the firmware's drone_exp_q12 */
     var whole = shift(log, 12), part = log - whole * 4096, value = 4096 + part - shift(shift(part * (4096 - part), 12) * 1408, 12);
@@ -443,33 +444,43 @@ function makeTube(twice) {
     size = Math.min(size, 32767);
     return x < 0 ? -size : size;
   }
-  function set(drive) {      /* 0 .. 127 */
-    var q8 = Math.max(0, Math.min(127, Math.round(drive))) * 256, half;
-    if (!q8) { v = null; sag = 0; return; }
-    v = { gain: exp(8 * 4096 + Math.trunc(q8 * 16384 / (127 * 256))), bias: Math.trunc(q8 * 9830 / (127 * 256)), droop: Math.trunc(q8 * 64 / (127 * 256)),
-      lean: shift(Math.trunc(q8 * 4096 / (127 * 256)) * exp(8 * 4096 + Math.trunc(q8 * 8192 / (127 * 256))), 8), mix: Math.trunc((q8 * 128 + 127 * 128) / (127 * 256)) };
-    half = shift(16384 * v.gain, 8);
-    v.makeUp = Math.trunc(16384 * 32768 / Math.trunc((soft(v.bias + half) - soft(v.bias - half)) / 2));
-  }
-  function run(x) {      /* one sample, in the firmware's units */
-    var size, bias, bent, y, apart;
-    if (!v) {      /* DRIVE at 0: what was taken off goes to 0, with no step */
-      if (dc) { dc -= shift(dc + (dc > 0 ? ROUND : 0), SLOW); x -= shift(dc, 8); }
-      return x;
+  function stage(isSecond) {      /* one tube, with what it keeps; the second one takes the sound and gives it back with its sign changed */
+    var v = null, sag = 0, dc = 0, sign = isSecond ? -1 : 1;
+    function set(q8) {      /* its DRIVE, 0 .. 127 in 1/256 of a step */
+      var half;
+      if (q8 <= 0) { v = null; sag = 0; return; }
+      v = { gain: exp(8 * 4096 + Math.trunc(q8 * (isSecond ? 8192 : 16384) / (127 * 256))), bias: Math.trunc(q8 * 9830 / (127 * 256)), droop: isSecond ? 0 : Math.trunc(q8 * 64 / (127 * 256)),
+        lean: shift(Math.trunc(q8 * 4096 / (127 * 256)) * exp(8 * 4096 + Math.trunc(q8 * (isSecond ? 4096 : 8192) / (127 * 256))), 8), mix: Math.trunc((q8 * 128 + 127 * 128) / (127 * 256)) };
+      half = shift(16384 * v.gain, 8);
+      v.makeUp = Math.trunc(16384 * 32768 / Math.trunc((soft(v.bias + half) - soft(v.bias - half)) / 2));
+      if (isSecond) v.makeUp += Math.trunc(shift(v.makeUp, 3) * 3 * q8 / (127 * 256));      /* what its own bias takes of the level is given back */
     }
-    size = Math.min(Math.abs(x), 32767);
-    sag += shift(size - sag, size > sag ? UP : DOWN);
-    bias = shift(sag * v.lean, 12) + v.bias;
-    bent = soft(shift(x * v.gain, 8) + bias) - soft(bias);
-    bent = shift(bent * shift(v.makeUp, 1), 14);
-    bent = shift(bent * (256 - shift(sag * v.droop, 15)), 8);
-    y = x + shift((bent - x) * v.mix, 7);
-    apart = (y - x) * 256 - dc;
-    dc += shift(apart + (apart > 0 ? ROUND : 0), SLOW);
-    return y - shift(dc, 8);
+    function run(heard) {      /* one sample, in the firmware's units */
+      var x = sign * heard, size, bias, bent, y, apart;
+      if (!v) {      /* its DRIVE at 0: what was taken off goes to 0, with no step */
+        if (dc) { dc -= shift(dc + (dc > 0 ? ROUND : 0), SLOW); heard -= sign * shift(dc, 8); }
+        return heard;
+      }
+      size = Math.min(Math.abs(x), 32767);
+      sag += shift(size - sag, size > sag ? UP : DOWN);
+      bias = shift(sag * v.lean, 12) + v.bias;
+      bent = soft(shift(x * v.gain, 8) + bias) - soft(bias);
+      bent = shift(bent * shift(v.makeUp, 1), 14);
+      bent = shift(bent * (256 - shift(sag * v.droop, 15)), 8);
+      y = x + shift((bent - x) * v.mix, 7);
+      apart = (y - x) * 256 - dc;
+      dc += shift(apart + (apart > 0 ? ROUND : 0), SLOW);
+      return sign * (y - shift(dc, 8));
+    }
+    return { set: set, run: run, idle: function () { return !v && !dc; } };
   }
+  function set(drive) {      /* 0 .. 127 */
+    var q8 = Math.max(0, Math.min(127, Math.round(drive))) * 256;
+    first.set(q8); second.set(q8 <= CROSS ? 0 : Math.trunc((q8 - CROSS) * 127 / (127 - CROSS / 256)));
+  }
+  function run(x) { return second.run(first.run(x)); }
   /* `of`: a level where 1 is a full sample. At DRIVE 0 with nothing left to let go, the level as it is, to the bit: not in the firmware's steps */
-  return { set: set, run: run, of: function (level) { return !v && !dc ? level : run(Math.round(level * 32767)) / 32767; } };
+  return { set: set, run: run, of: function (level) { return first.idle() && second.idle() ? level : run(Math.round(level * 32767)) / 32767; } };
 }
 
 function makeCore(rate) {

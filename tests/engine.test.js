@@ -416,8 +416,9 @@ for (const [rlen, bpm, bars] of [[1, 120, 1 / 8], [2, 120, 1 / 4], [3, 120, 1 / 
 console.log('engine: all tests pass');
 
 /* FM-1 DRIVE: the tube stage is the firmware's, to the sample. A sine of 800 frames near a full sample for 12 000 frames, then silence, 20 000 frames in all, at the
-   FM-1's rate: the hash of every sample (FNV-1a on 32 bits) and three samples are what drone_kick_drive of the firmware (app/drone.h, f17e984) gives */
-for (const [drive, hash, early, mid, after] of [[19, 741726500, 20873, 28583, 125], [96, 609043407, 9703, 15969, 4559], [127, 1630309439, 1698, 11008, 5654]]) {
+   FM-1's rate: the hash of every sample (FNV-1a on 32 bits) and three samples are what drone_kick_drive of the firmware (app/drone.h) gives. Up to 89 (70 %) it is
+   one tube; 108 and 127 have the second tube too */
+for (const [drive, hash, early, mid, after] of [[19, 741726500, 20873, 28583, 125], [64, 723002260, 15729, 20929, 2667], [89, 3992304666, 11259, 17101, 4321], [108, 2980628535, 7966, 14368, 4016], [127, 2167949879, 3328, 11751, -155]]) {
   const tube = makeTube(0), wave = [];
   let h = 2166136261;
   tube.set(drive);
