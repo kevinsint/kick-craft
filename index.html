@@ -152,7 +152,7 @@ section { display: grid; gap: var(--s2); }
   <section class="instrument" aria-labelledby="h-title">
     <div class="top">
       <h1 id="h-title">Kick Craft</h1>
-      <p class="version">Draft 70</p>
+      <p class="version">Draft 71</p>
     </div>
     <div class="device">
       <div class="row">
@@ -260,6 +260,8 @@ section { display: grid; gap: var(--s2); }
               <p class="hidden-text" id="c-moved" role="status"></p>
               <div class="knobs" id="c-knobs"></div>
               <div class="row">
+                <button class="btn" id="c-copy" type="button" aria-describedby="c-where">Copy Marker</button>
+                <button class="btn" id="c-paste" type="button" aria-describedby="c-where">Paste Marker</button>
                 <button class="btn danger" id="c-remove" type="button">Remove Marker…</button>
                 <span class="row" id="c-confirm" hidden>
                   <button class="btn danger" id="c-yes" type="button">Remove Marker</button>
@@ -278,6 +280,8 @@ section { display: grid; gap: var(--s2); }
               <p class="hidden-text" id="b-moved" role="status"></p>
               <div class="knobs" id="b-knobs"></div>
               <div class="row">
+                <button class="btn" id="b-copy" type="button" aria-describedby="b-where">Copy Marker</button>
+                <button class="btn" id="b-paste" type="button" aria-describedby="b-where">Paste Marker</button>
                 <button class="btn danger" id="b-remove" type="button">Remove Marker…</button>
                 <span class="row" id="b-confirm" hidden>
                   <button class="btn danger" id="b-yes" type="button">Remove Marker</button>
@@ -304,6 +308,8 @@ section { display: grid; gap: var(--s2); }
               <p class="hidden-text" id="t-moved" role="status"></p>
               <div class="knobs" id="t-knobs"></div>
               <div class="row">
+                <button class="btn" id="t-copy" type="button" aria-describedby="t-where">Copy Marker</button>
+                <button class="btn" id="t-paste" type="button" aria-describedby="t-where">Paste Marker</button>
                 <button class="btn danger" id="t-remove" type="button">Remove Marker…</button>
                 <span class="row" id="t-confirm" hidden>
                   <button class="btn danger" id="t-yes" type="button">Remove Marker</button>
@@ -322,6 +328,8 @@ section { display: grid; gap: var(--s2); }
               <p class="hidden-text" id="r-moved" role="status"></p>
               <div class="knobs" id="r-knobs"></div>
               <div class="row">
+                <button class="btn" id="r-copy" type="button" aria-describedby="r-where">Copy Marker</button>
+                <button class="btn" id="r-paste" type="button" aria-describedby="r-where">Paste Marker</button>
                 <button class="btn danger" id="r-remove" type="button">Remove Marker…</button>
                 <span class="row" id="r-confirm" hidden>
                   <button class="btn danger" id="r-yes" type="button">Remove Marker</button>
@@ -1210,6 +1218,9 @@ function kickShare() {
     controls[id].show();
   });
   var MORPHS = [];
+  /* Copy Marker: a part's copied marker, its knobs' values (`copied.b`, ...). In memory only: it stays when another preset opens, so a marker can go from one preset to another, until the
+     next Copy Marker of that part or a reload (Kevin, 2026-12-28, his D5 and D6). Each part keeps its own: their knobs are not the same */
+  var copied = {};
   function setKnob(id, v) { value[id] = v; controls[id].input.value = v; controls[id].show(); }
   function markerKnob(id) {      /* true for a knob of a marker: its value goes to the marker where its MOD LEVEL is, and the engine gets all the values */
     return MORPHS.some(function (morph) { if (morph.knobs.indexOf(id) < 0) return false; morph.keep(id); return true; });
@@ -1217,7 +1228,7 @@ function kickShare() {
   function makeMorph(g, list) {
     var MOD = g + 'mod', PTS = g + 'pts', knobs = list.map(function (k) { return k.id; }), part = function (name) { return document.getElementById(g + '-' + name); };
     var modInput = document.getElementById('in-' + MOD), modShown = part('shown'), whereText = part('where');
-    var removeButton = part('remove'), confirmBox = part('confirm'), strip = part('marks'), marks = [], dragEnd = -1000;      /* `dragEnd`: when a drag of a marker ended, so the click that comes after it does nothing */
+    var removeButton = part('remove'), copyButton = part('copy'), pasteButton = part('paste'), confirmBox = part('confirm'), strip = part('marks'), marks = [], dragEnd = -1000;      /* `dragEnd`: when a drag of a marker ended, so the click that comes after it does nothing */
     build(part('knobs'), list);
     value[MOD] = 0; value[PTS] = -1;      /* MOD LEVEL has its own slider, and the markers change their number: no knob from build() */
     controls[MOD] = { input: modInput, show: function () {}, low: 0, high: 120, first: 0 };
@@ -1230,11 +1241,12 @@ function kickShare() {
       var now = markNow(), count = value[PTS] + 2, low = Math.min(count - 2, Math.floor(value[MOD] / 120 * (count - 1))), percent = Math.round(value[MOD] / 120 * 100) + ' %';
       knobs.forEach(function (id) { setKnob(id, now >= 0 ? value[id + (now + 1)] : Math.round(T.morph(value, id, g))); controls[id].input.disabled = now < 0; });
       whereText.textContent = now >= 0 ? 'Marker ' + (now + 1) + ' of ' + count + '. The knobs below change this marker.' + (count < 2 ? ' Click above the slider to add a marker.' : ' Drag it to change the order.')
-        : 'Between marker ' + (low + 1) + ' and marker ' + (low + 2) + ': a mix of the two.' + (count < 5 ? ' Click above the slider to keep these values as a new marker.' : '');
+        : 'Between marker ' + (low + 1) + ' and marker ' + (low + 2) + ': a mix of the two.' + (count < 5 ? ' Click above the slider to keep these values as a new marker.' : '') + ' Move MOD LEVEL onto a marker to copy or paste it.';
       marks.forEach(function (mark, n) {      /* the slider's thumb stops 8 px from each end of its track: the markers do the same */
         mark.hidden = n >= count; mark.style.left = 'calc(30px + ' + (count > 1 ? Math.min(1, n / (count - 1)) : 0) + ' * (100% - 60px))'; mark.setAttribute('aria-pressed', String(n === now));
       });
       removeButton.disabled = count < 2 || now < 0; modInput.disabled = count < 2; confirmBox.hidden = true;
+      copyButton.disabled = now < 0; pasteButton.disabled = now < 0 || !copied[g];      /* on a marker only, not between two: a mix is no marker */
       strip.classList.toggle('open', count < 5);
       var place = percent + (now >= 0 ? ', marker ' + (now + 1) : ', between marker ' + (low + 1) + ' and marker ' + (low + 2));
       modInput.value = value[MOD]; modShown.textContent = percent; modInput.setAttribute('aria-valuetext', place);
@@ -1305,6 +1317,25 @@ function kickShare() {
       if (e.target !== strip || e.timeStamp - dragEnd < 400) return;
       var box = strip.getBoundingClientRect();
       addMarker((e.clientX - box.left - 30) / (box.width - 60));
+    });
+    function say(text) {      /* the status line, emptied first and set on the next tick: a second Copy or Paste with the same words is said again */
+      var status = part('moved');
+      status.textContent = '';
+      setTimeout(function () { status.textContent = text; }, 50);
+    }
+    copyButton.addEventListener('click', function () {      /* the values of the marker where MOD LEVEL is */
+      var now = markNow(), kept = {};
+      if (now < 0) return;
+      knobs.forEach(function (id) { kept[id] = value[id + (now + 1)]; });
+      copied[g] = kept; showMorph();
+      say('Marker ' + (now + 1) + ' copied.');
+    });
+    pasteButton.addEventListener('click', function () {      /* the copied values become the values of the marker where MOD LEVEL is, as if each knob had been turned there */
+      var now = markNow();
+      if (now < 0 || !copied[g]) return;
+      knobs.forEach(function (id) { value[id + (now + 1)] = copied[g][id]; });
+      morphChanged();
+      say('Copied values pasted into marker ' + (now + 1) + '.');
     });
     removeButton.addEventListener('click', function () { confirmBox.hidden = false; part('no').focus(); });
     part('no').addEventListener('click', function () { confirmBox.hidden = true; removeButton.focus(); });
